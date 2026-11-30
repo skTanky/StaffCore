@@ -3,6 +3,7 @@ package com.tank.staffcore;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.PluginManager;
+import org.bstats.bukkit.Metrics;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import com.tank.staffcore.commands.ClearchatCommand;
@@ -54,6 +55,7 @@ public class StaffCore extends JavaPlugin {
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        new Metrics(this, 35800);
         Lang.init(this);
         discordLogger = new DiscordLogger(this);
         discordLogger = new DiscordLogger(this);
