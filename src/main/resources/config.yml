@@ -1,6 +1,8 @@
-# After editing this file, run /staffcore reload.
+# After editing Discord settings, run /staffcore reload.
+# Recording settings currently require a server restart.
+
 discord:
-  # Paste a Discord webhook URl here to enable logging.
+  # Paste a Discord webhook URL here to enable logging.
   # Leave it empty to disable Discord logging.
   webhook-url: ""
 
@@ -18,3 +20,17 @@ discord:
     freeze: true
     slowchat: true
     mutechat: true
+
+recording:
+  # Enable the recording system.
+  enabled: true
+
+  # Maximum number of seconds retained per staff member.
+  buffer-duration: 120
+
+  # Print recording information to the console.
+  debug: true
+
+  # Print equipment and metadata changes for a specific player.
+  # Leave empty to disable targeted debugging.
+  debug-player: "Pringles_2004"

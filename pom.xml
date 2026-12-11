@@ -17,6 +17,11 @@
             <id>papermc</id>
             <url>https://repo.papermc.io/repository/maven-public/</url>
         </repository>
+
+        <repository>
+            <id>codemc-releases</id>
+            <url>https://repo.codemc.io/repository/maven-releases/</url>
+        </repository>
     </repositories>
 
     <dependencies>
@@ -26,10 +31,18 @@
             <version>1.21.1-R0.1-SNAPSHOT</version>
             <scope>provided</scope>
         </dependency>
+
         <dependency>
             <groupId>org.bstats</groupId>
             <artifactId>bstats-bukkit</artifactId>
             <version>3.2.1</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.github.retrooper</groupId>
+            <artifactId>packetevents-spigot</artifactId>
+            <version>2.15.0</version>
+            <scope>provided</scope>
         </dependency>
     </dependencies>
 
@@ -44,6 +57,7 @@
                     <include>plugin.yml</include>
                 </includes>
             </resource>
+
             <resource>
                 <directory>src/main/resources</directory>
                 <filtering>false</filtering>
@@ -58,8 +72,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
                 <version>3.5.1</version>
+
                 <configuration>
                     <createDependencyReducedPom>false</createDependencyReducedPom>
+
                     <relocations>
                         <relocation>
                             <pattern>org.bstats</pattern>
@@ -67,6 +83,7 @@
                         </relocation>
                     </relocations>
                 </configuration>
+
                 <executions>
                     <execution>
                         <phase>package</phase>

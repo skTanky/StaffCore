@@ -9,6 +9,7 @@ import org.bukkit.plugin.Plugin;
 import com.tank.staffcore.discord.DiscordLogger;
 import com.tank.staffcore.discord.DiscordLogger.Field;
 import com.tank.staffcore.discord.LogType;
+import com.tank.staffcore.managers.RecordingManager;
 import com.tank.staffcore.managers.StaffModeManager;
 import com.tank.staffcore.managers.VanishManager;
 import com.tank.staffcore.util.Lang;
@@ -16,23 +17,43 @@ import com.tank.staffcore.util.StaffModeItems;
 import com.tank.staffcore.util.StaffNotifier;
 
 public class StaffModeCommand implements CommandExecutor {
-    
+
     private final Plugin plugin;
     private final StaffModeManager staffModeManager;
     private final StaffModeItems staffModeItems;
     private final VanishManager vanishManager;
     private final DiscordLogger discordLogger;
+    private final RecordingManager recordingManager;
+    private final boolean recordingEnabled;
+    private final boolean recordingDebug;
 
-    public StaffModeCommand(Plugin plugin, StaffModeManager staffModeManager, StaffModeItems staffModeItems, VanishManager vanishManager, DiscordLogger discordLogger) {
+    public StaffModeCommand(
+            Plugin plugin,
+            StaffModeManager staffModeManager,
+            StaffModeItems staffModeItems,
+            VanishManager vanishManager,
+            DiscordLogger discordLogger,
+            RecordingManager recordingManager,
+            boolean recordingEnabled
+    ) {
         this.plugin = plugin;
         this.staffModeManager = staffModeManager;
         this.staffModeItems = staffModeItems;
         this.vanishManager = vanishManager;
         this.discordLogger = discordLogger;
+        this.recordingManager = recordingManager;
+        this.recordingEnabled = recordingEnabled;
+        this.recordingDebug = plugin.getConfig()
+                .getBoolean("recording.debug", false);
     }
 
     @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+    public boolean onCommand(
+            CommandSender sender,
+            Command command,
+            String label,
+            String[] args
+    ) {
         if (!(sender instanceof Player player)) {
             sender.sendMessage(Lang.get("general.console"));
             return true;
@@ -57,15 +78,55 @@ public class StaffModeCommand implements CommandExecutor {
         vanishManager.applyVisibility(plugin, player, true);
         staffModeItems.giveKit(player, true);
 
-        Lang.send(player, "staffmode.toggled-on");
-        StaffNotifier.broadcast("staff.mode", Lang.get("staffmode.broadcast-enabled", "player", player.getName()));
+        if (recordingEnabled) {
+            recordingManager.startRecording(player.getUniqueId());
 
-        discordLogger.log(LogType.STAFFMODE, "Staffmode Enabled", DiscordLogger.ON,
-                new Field("Staff", player.getName()));
+            if (recordingDebug) {
+                plugin.getLogger().info(
+                        "[Recording] Started recording " + player.getName()
+                                + " | Active sessions: "
+                                + recordingManager.getActiveRecordingCount()
+                );
+            }
+        }
+
+        Lang.send(player, "staffmode.toggled-on");
+
+        StaffNotifier.broadcast(
+                "staff.mode",
+                Lang.get(
+                        "staffmode.broadcast-enabled",
+                        "player",
+                        player.getName()
+                )
+        );
+
+        discordLogger.log(
+                LogType.STAFFMODE,
+                "Staffmode Enabled",
+                DiscordLogger.ON,
+                new Field("Staff", player.getName())
+        );
     }
 
     private void exit(Player player) {
-        if (!staffModeManager.restoreInventory(player)) {
+        boolean restored = staffModeManager.restoreInventory(player);
+
+        if (!staffModeManager.isInStaffMode(player)
+                && recordingManager.isRecording(player.getUniqueId())) {
+
+            recordingManager.stopRecording(player.getUniqueId());
+
+            if (recordingDebug) {
+                plugin.getLogger().info(
+                        "[Recording] Stopped recording " + player.getName()
+                                + " | Active sessions: "
+                                + recordingManager.getActiveRecordingCount()
+                );
+            }
+        }
+
+        if (!restored) {
             Lang.send(player, "staffmode.restore-failed");
             return;
         }
@@ -73,9 +134,21 @@ public class StaffModeCommand implements CommandExecutor {
         vanishManager.applyVisibility(plugin, player, false);
 
         Lang.send(player, "staffmode.toggled-off");
-        StaffNotifier.broadcast("staff.mode", Lang.get("staffmode.broadcast-disabled", "player", player.getName()));
 
-        discordLogger.log(LogType.STAFFMODE, "Staffmode Disabled", DiscordLogger.OFF,
-                new Field("Staff", player.getName()));
+        StaffNotifier.broadcast(
+                "staff.mode",
+                Lang.get(
+                        "staffmode.broadcast-disabled",
+                        "player",
+                        player.getName()
+                )
+        );
+
+        discordLogger.log(
+                LogType.STAFFMODE,
+                "Staffmode Disabled",
+                DiscordLogger.OFF,
+                new Field("Staff", player.getName())
+        );
     }
 }
