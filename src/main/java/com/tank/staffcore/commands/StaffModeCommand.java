@@ -12,11 +12,14 @@ import com.tank.staffcore.discord.LogType;
 import com.tank.staffcore.managers.RecordingManager;
 import com.tank.staffcore.managers.StaffModeManager;
 import com.tank.staffcore.managers.VanishManager;
+import com.tank.staffcore.recording.MovementProbe;
 import com.tank.staffcore.util.Lang;
 import com.tank.staffcore.util.StaffModeItems;
 import com.tank.staffcore.util.StaffNotifier;
 
 public class StaffModeCommand implements CommandExecutor {
+
+    private final MovementProbe probe = new MovementProbe();
 
     private final Plugin plugin;
     private final StaffModeManager staffModeManager;
@@ -56,6 +59,17 @@ public class StaffModeCommand implements CommandExecutor {
     ) {
         if (!(sender instanceof Player player)) {
             sender.sendMessage(Lang.get("general.console"));
+            return true;
+        }
+
+        if (args.length > 0 && args[0].equalsIgnoreCase("probe")) {
+            if (!recordingDebug || args.length != 2) {
+                player.sendMessage(
+                        "Enable recording.debug and use /sm probe <player>."
+                );
+            } else {
+                probe.start(plugin, recordingManager, player, args[1]);
+            }
             return true;
         }
 

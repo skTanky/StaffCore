@@ -1,6 +1,9 @@
 # Build output
 target/
 
+# Testing
+src/main/test/
+
 # VS Code and Java language server files
 .vscode/
 bin/

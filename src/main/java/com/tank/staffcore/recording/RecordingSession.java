@@ -7,15 +7,39 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 public class RecordingSession {
+
+    public static final int DEFAULT_LIMIT = 120_000;
+
+    private final int limit;
 
     private final UUID observerId;
 
     private final Instant startedAt = Instant.now();
 
-    private final long startedNanos = System.nanoTime();
+    private long readyNanos;
+
+    private final LongSupplier clock;
+
+    private PlayerSnapshot pendingPlayers;
+
+    private EntityBaseline baseline;
+
+    private CameraFrame previousCamera;
+
+    private boolean worldChanged;
+
+    public record Window(
+            UUID observerId,
+            long endNanos,
+            Duration available,
+            EntityBaseline baseline,
+            CameraFrame previousCamera,
+            List<RecordedEntry<RecordingEvent>> events
+    ) {}
 
     private final Duration retention;
 
@@ -26,7 +50,7 @@ public class RecordingSession {
     private final Map<Class<?>, Integer> counts =
             new HashMap<>();
 
-    private long previous = startedNanos;
+    private long previous;
 
     private long previousDrops;
 
@@ -40,7 +64,12 @@ public class RecordingSession {
             UUID observerId,
             Duration retention
     ) {
-        this(observerId, retention, false);
+
+        this(
+                observerId,
+                retention,
+                false
+        );
     }
 
     public RecordingSession(
@@ -48,17 +77,88 @@ public class RecordingSession {
             Duration retention,
             boolean debug
     ) {
+
+        this(
+                observerId,
+                retention,
+                debug,
+                DEFAULT_LIMIT
+        );
+    }
+
+    public RecordingSession(
+            UUID observerId,
+            Duration retention,
+            boolean debug,
+            int limit
+    ) {
+
+        this(
+                observerId,
+                retention,
+                debug,
+                limit,
+                System::nanoTime
+        );
+    }
+
+    RecordingSession(
+            UUID observerId,
+            Duration retention,
+            boolean debug,
+            int limit,
+            LongSupplier clock
+    ) {
+
+        this.clock = clock;
+
+        previous = clock.getAsLong();
+
+        this.limit = limit;
+
         this.observerId = observerId;
+
         this.retention = retention;
+
         this.debug = debug;
 
-        this.buffer = new RollingBuffer<>(retention);
+        this.buffer = new RollingBuffer<>(
+                retention,
+                limit,
+                clock,
+                this::advance
+        );
     }
 
     public synchronized void record(RecordingEvent event) {
 
         if (!active) {
+
             return;
+        }
+
+        if (event instanceof PlayerSnapshot players
+                && baseline == null) {
+
+            pendingPlayers = players;
+
+        } else if (event instanceof EntitySnapshot entities
+                && pendingPlayers != null) {
+
+            baseline = new EntityBaseline(
+                    pendingPlayers,
+                    entities
+            );
+
+            pendingPlayers = null;
+
+            readyNanos = clock.getAsLong();
+
+        } else if (event instanceof CameraFrame camera
+                && baseline != null
+                && !baseline.worldId().equals(camera.worldId())) {
+
+            worldChanged = true;
         }
 
         if (!debug) {
@@ -83,6 +183,39 @@ public class RecordingSession {
         );
     }
 
+    private void advance(RecordingEvent event) {
+
+        if (event instanceof CameraFrame camera) {
+
+            previousCamera = camera;
+
+        } else if (baseline != null && !worldChanged) {
+
+            baseline.apply(event);
+        }
+    }
+
+    public synchronized Window window() {
+
+        if (!active || baseline == null || worldChanged) {
+
+            throw new IllegalStateException(
+                    "No active single-world baseline."
+            );
+        }
+
+        var snap = buffer.snapshot(readyNanos);
+
+        return new Window(
+                observerId,
+                snap.endNanos(),
+                snap.available(),
+                baseline.copy(),
+                previousCamera,
+                snap.events()
+        );
+    }
+
     public String report(String name) {
 
         long elapsed;
@@ -99,7 +232,7 @@ public class RecordingSession {
 
         synchronized (this) {
 
-            long now = System.nanoTime();
+            long now = clock.getAsLong();
 
             elapsed = Math.max(
                     1L,
@@ -149,7 +282,7 @@ public class RecordingSession {
         return String.format(
                 Locale.ROOT,
 
-                "[Buffer] %s | %.1f events/s | entries=%d"
+                "[Buffer] %s | %.1f events/s | entries=%d/%d"
                         + " | available=%.2f/%.2fs"
                         + " | drops=+%d (%d total)"
                         + " | add=%.2f us/event"
@@ -160,6 +293,8 @@ public class RecordingSession {
                 total * 1e9 / elapsed,
 
                 size,
+
+                limit,
 
                 available.toNanos() / 1e9,
 
@@ -193,8 +328,8 @@ public class RecordingSession {
 
     public synchronized Duration getAvailableDuration() {
 
-        return active
-                ? buffer.availableSince(startedNanos)
+        return active && baseline != null && !worldChanged
+                ? buffer.availableSince(readyNanos)
                 : Duration.ZERO;
     }
 
@@ -208,6 +343,12 @@ public class RecordingSession {
         active = false;
 
         buffer.clear();
+
+        baseline = null;
+
+        pendingPlayers = null;
+
+        previousCamera = null;
 
         counts.clear();
     }
@@ -232,7 +373,7 @@ public class RecordingSession {
         return retention;
     }
 
-    public int getEntryCount() {
+    public synchronized int getEntryCount() {
 
         return buffer.size();
     }

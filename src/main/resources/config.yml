@@ -28,6 +28,13 @@ recording:
   # Maximum number of seconds retained per staff member.
   buffer-duration: 120
 
+  limits:
+    # Maximum recording events stored per staff member.
+    # Older events are discarded when this limit is reached.
+    # Higher values allow more history in busy areas.
+    # This value must be a positive integer.
+    max-entries-per-observer: 120000
+
   # Print recording information to the console.
   debug: true
 
