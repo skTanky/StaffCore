@@ -1,6 +1,8 @@
 package com.tank.staffcore.managers;
 
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -15,16 +17,25 @@ import org.bukkit.scheduler.BukkitTask;
 import com.tank.staffcore.recording.CameraFrame;
 import com.tank.staffcore.recording.CameraInputCapture;
 import com.tank.staffcore.recording.EntitySnapshot;
+import com.tank.staffcore.recording.PingSample;
 import com.tank.staffcore.recording.PlayerSnapshot;
 import com.tank.staffcore.recording.RecordingEvent;
 import com.tank.staffcore.recording.RecordingSession;
+import com.tank.staffcore.recording.TerrainCapture;
+import com.tank.staffcore.recording.TickMonitor;
+import com.tank.staffcore.recording.TpsTimeline;
 
 public class RecordingManager {
 
     private final Map<UUID, RecordingSession> sessions =
             new ConcurrentHashMap<>();
 
+    private final Map<UUID, TerrainCapture> terrain =
+            new HashMap<>();
+
     private final Duration retention;
+
+    private final TickMonitor monitor;
 
     private BukkitTask cameraTask;
 
@@ -42,10 +53,20 @@ public class RecordingManager {
         }
 
         this.retention = retention;
+
+        monitor = new TickMonitor(retention);
     }
 
-    // Start and stop sessions on the server thread.
-    public RecordingSession startRecording(UUID observerId) {
+    // Retrieve the shared server performance history.
+    public List<TpsTimeline.Sample> tickSamples() {
+
+        return monitor.snapshot();
+    }
+
+    // Start recording an observer.
+    public RecordingSession startRecording(
+            UUID observerId
+    ) {
 
         var existing = sessions.get(observerId);
 
@@ -116,6 +137,12 @@ public class RecordingManager {
 
         session.record(entities);
 
+        // Capture initial observer and target latency.
+        session.record(
+                PingSample.capture(player)
+        );
+
+        // Start shared camera and tick monitoring.
         if (cameraTask == null) {
 
             inputs = new CameraInputCapture(
@@ -137,9 +164,39 @@ public class RecordingManager {
 
         sessions.put(observerId, session);
 
+        // Start terrain capture for this observer.
+        var capture = new TerrainCapture(
+                session,
+                player,
+                plugin.getLogger()
+        );
+
+        terrain.put(
+                observerId,
+                capture
+        );
+
+        try {
+
+            capture.register();
+
+        } catch (RuntimeException e) {
+
+            stopRecording(observerId);
+
+            throw e;
+        }
+
         if (debug) {
 
-            plugin.getLogger().info(
+            var log = plugin.getLogger();
+
+            log.info(
+                    "[Terrain] Started "
+                            + player.getName()
+            );
+
+            log.info(
                     "[Snapshot] "
                             + player.getName()
                             + " | tracked players="
@@ -157,7 +214,7 @@ public class RecordingManager {
                 );
             }
 
-            plugin.getLogger().info(
+            log.info(
                     "[EntitySnapshot] "
                             + player.getName()
                             + " | tracked="
@@ -177,7 +234,7 @@ public class RecordingManager {
 
                 if (state.name().equalsIgnoreCase(name)) {
 
-                    plugin.getLogger().info(
+                    log.info(
                             "[Snapshot] " + state
                     );
                 }
@@ -192,11 +249,21 @@ public class RecordingManager {
             boolean debug
     ) {
 
+        // Measure server performance once per tick.
+        monitor.tick(System.nanoTime());
+
         ticks++;
 
         boolean report = debug && ticks % 100 == 0;
 
         if (report) {
+
+            // Shared TPS monitoring statistics.
+            plugin.getLogger().info(
+                    monitor.report(
+                            sessions.size()
+                    )
+            );
 
             plugin.getLogger().info(
                     inputs.report()
@@ -218,6 +285,7 @@ public class RecordingManager {
             }
         }
 
+        // Capture each individual observer.
         sessions.forEach((id, session) -> {
 
             Player player = Bukkit.getPlayer(id);
@@ -227,16 +295,45 @@ public class RecordingManager {
                 return;
             }
 
+            // Capture the camera every tick.
             var frame = CameraFrame.capture(player);
 
             session.record(frame);
 
+            // Capture network latency every ten ticks.
+            if (ticks % 10 == 0) {
+
+                var ping = PingSample.capture(player);
+
+                session.record(ping);
+
+                // Print ping statistics every 100 ticks.
+                if (report) {
+
+                    plugin.getLogger().info(
+                            ping.report()
+                    );
+                }
+            }
+
             if (report) {
+
+                // Report terrain capture statistics.
+                var capture = terrain.get(id);
+
+                if (capture != null) {
+
+                    plugin.getLogger().info(
+                            capture.report()
+                    );
+                }
 
                 if (ticks % 200 == 0) {
 
                     plugin.getLogger().info(
-                            session.report(player.getName())
+                            session.report(
+                                    player.getName()
+                            )
                     );
                 }
 
@@ -259,6 +356,9 @@ public class RecordingManager {
             cameraTask = null;
         }
 
+        // Clear shared server performance measurements.
+        monitor.reset();
+
         if (inputs != null) {
 
             inputs.unregister();
@@ -276,6 +376,15 @@ public class RecordingManager {
             session.stop();
         }
 
+        // Release terrain capture resources.
+        var capture = terrain.remove(observerId);
+
+        if (capture != null) {
+
+            capture.close();
+        }
+
+        // Keep shared monitoring active for remaining observers.
         if (sessions.isEmpty()) {
 
             stopCameraTask();
@@ -289,7 +398,9 @@ public class RecordingManager {
         return session != null && session.isActive();
     }
 
-    public Optional<RecordingSession> getSession(UUID observerId) {
+    public Optional<RecordingSession> getSession(
+            UUID observerId
+    ) {
 
         return Optional.ofNullable(
                 sessions.get(observerId)
@@ -318,8 +429,16 @@ public class RecordingManager {
 
         stopCameraTask();
 
-        sessions.values().forEach(RecordingSession::stop);
+        sessions.values().forEach(
+                RecordingSession::stop
+        );
 
         sessions.clear();
+
+        terrain.values().forEach(
+                TerrainCapture::close
+        );
+
+        terrain.clear();
     }
 }

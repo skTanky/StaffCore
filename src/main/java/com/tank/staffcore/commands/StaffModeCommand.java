@@ -12,7 +12,9 @@ import com.tank.staffcore.discord.LogType;
 import com.tank.staffcore.managers.RecordingManager;
 import com.tank.staffcore.managers.StaffModeManager;
 import com.tank.staffcore.managers.VanishManager;
+import com.tank.staffcore.recording.ChunkProbe;
 import com.tank.staffcore.recording.MovementProbe;
+import com.tank.staffcore.recording.TerrainProbe;
 import com.tank.staffcore.util.Lang;
 import com.tank.staffcore.util.StaffModeItems;
 import com.tank.staffcore.util.StaffNotifier;
@@ -20,6 +22,8 @@ import com.tank.staffcore.util.StaffNotifier;
 public class StaffModeCommand implements CommandExecutor {
 
     private final MovementProbe probe = new MovementProbe();
+
+    private final TerrainProbe terrain = new TerrainProbe();
 
     private final Plugin plugin;
     private final StaffModeManager staffModeManager;
@@ -59,6 +63,51 @@ public class StaffModeCommand implements CommandExecutor {
     ) {
         if (!(sender instanceof Player player)) {
             sender.sendMessage(Lang.get("general.console"));
+            return true;
+        }
+
+        if (args.length > 0
+                && args[0].equalsIgnoreCase("terrain")) {
+
+            if (!recordingDebug
+                    || !recordingManager.isRecording(
+                            player.getUniqueId()
+                    )) {
+
+                player.sendMessage(
+                        "Enable recording.debug and enter staff mode first."
+                );
+
+            } else {
+
+                terrain.start(plugin, player);
+            }
+
+            return true;
+        }
+
+        if (args.length > 0
+                && args[0].equalsIgnoreCase("chunk")) {
+
+            var session = recordingManager.getSession(
+                    player.getUniqueId()
+            ).orElse(null);
+
+            if (!recordingDebug || session == null) {
+
+                player.sendMessage(
+                        "Enable recording.debug and enter staff mode first."
+                );
+
+            } else {
+
+                new ChunkProbe(
+                        plugin,
+                        player,
+                        session
+                ).start(player);
+            }
+
             return true;
         }
 

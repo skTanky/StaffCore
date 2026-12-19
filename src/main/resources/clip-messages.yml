@@ -1,0 +1,90 @@
+# StaffCore Clip Messages
+#
+# Supports legacy color codes and hex colors.
+# Restart the server after editing this file.
+
+# General errors
+
+player: "&cRun /clip in game."
+
+denied: "&cYou need staff.clip to use clips."
+
+disabled: "&cRecording is disabled or unavailable."
+
+inactive: "&eEnable staff mode with /sm before recording."
+
+# Duration validation
+
+usage: "&eUse /clip <duration>  &7Examples: /clip 30s, /clip 1m30s"
+
+zero: "&cChoose at least 1 second."
+
+maximum: "&cThe maximum clip length is {max}s."
+
+history: "&eOnly {available}s of recording history available. Try a shorter clip or wait."
+
+# Recording availability
+
+unavailable: "&eRecording is unavailable. Restart staff mode and try again."
+
+busy: "&eClips are being processed. Try again shortly."
+
+# Storage limits
+
+personal-limit: "&eYou have reached your clip limit. Wait for a clip to expire."
+
+server-limit: "&eThe server clip store is full. Try again later."
+
+budget: "&eClip memory limit reached. Try a shorter clip or wait."
+
+# Successful clip creation
+
+saved: "&aSaved &f{id} &7({seconds}s) in temporary memory."
+
+# Evidence quality warnings
+
+terrain: "&eTerrain may be incomplete. Pending chunks: {pending}. Missed this session: {missed}."
+
+# Unexpected errors
+
+error: "&cClip operation failed. Check the server log."
+
+# Command help
+
+commands: "&e/clip <duration> &7| &e/clip list &7| &e/clip info <id> &7| &e/clip delete <id>"
+
+# Clip deletion
+
+delete-usage: "&e/clip delete <id> [confirm]"
+
+delete-confirm: "&ePermanently delete {id} ({seconds}s)? Run &f/clip delete {id} confirm"
+
+deleted: "&aDeleted &f{id}&a from temporary storage."
+
+# Clip list
+
+empty: "&7You have no saved clips."
+
+header: "&d&lSTAFF &8> &fYour clips &7({count}/{limit})"
+
+row: "&f{id} &8| &b{seconds}s &8| &7Expires in {expires}"
+
+# Clip information
+
+missing: "&eClip unavailable. Use /clip list to see your current IDs."
+
+title: "&d&lSTAFF &8> &f{id} &7recorded by &f{name}"
+
+stats: "&b{seconds}s &7| {events} events | ~{mib} MiB | Expires in {expires}"
+
+chunks: "&7Terrain: {pending} pending at capture, {missed} missed this session"
+
+# Context timeline
+
+coverage: "&7TPS coverage: {tps}s | Observer ping readings: {readings}"
+
+quiet: "&7No timeline notes in the available data."
+
+note: "&e{text}"
+
+more: "&7{count} additional notes omitted."

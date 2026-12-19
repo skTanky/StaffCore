@@ -2,6 +2,7 @@ package com.tank.staffcore.recording;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -14,32 +15,15 @@ public class RecordingSession {
 
     public static final int DEFAULT_LIMIT = 120_000;
 
+    private static final int MAX_PENDING = 32;
+
     private final int limit;
 
     private final UUID observerId;
 
     private final Instant startedAt = Instant.now();
 
-    private long readyNanos;
-
     private final LongSupplier clock;
-
-    private PlayerSnapshot pendingPlayers;
-
-    private EntityBaseline baseline;
-
-    private CameraFrame previousCamera;
-
-    private boolean worldChanged;
-
-    public record Window(
-            UUID observerId,
-            long endNanos,
-            Duration available,
-            EntityBaseline baseline,
-            CameraFrame previousCamera,
-            List<RecordedEntry<RecordingEvent>> events
-    ) {}
 
     private final Duration retention;
 
@@ -50,6 +34,20 @@ public class RecordingSession {
     private final Map<Class<?>, Integer> counts =
             new HashMap<>();
 
+    private long readyNanos;
+
+    private PlayerSnapshot pendingPlayers;
+
+    private EntityBaseline baseline;
+
+    private TerrainBaseline terrain;
+
+    private CameraFrame previousCamera;
+
+    private boolean worldChanged;
+
+    private boolean active = true;
+
     private long previous;
 
     private long previousDrops;
@@ -58,7 +56,64 @@ public class RecordingSession {
 
     private long writeNanos;
 
-    private boolean active = true;
+    // Unique identifier for an individual chunk reservation.
+    public static final class ChunkTicket {
+
+        private ChunkTicket() {}
+    }
+
+    // Internal placeholder stored in the recording buffer.
+    private static final class Slot implements RecordingEvent {
+
+        final ChunkTicket ticket = new ChunkTicket();
+
+        final TerrainBaseline.Unload fallback;
+
+        TerrainBaseline.Load completed;
+
+        Slot(UUID world, int x, int z) {
+
+            fallback = new TerrainBaseline.Unload(
+                    world,
+                    x,
+                    z
+            );
+        }
+
+        RecordingEvent value() {
+
+            return completed == null
+                    ? fallback
+                    : completed;
+        }
+    }
+
+    private final Map<ChunkTicket, Slot> pending =
+            new HashMap<>();
+
+    private long missed;
+
+    public record Window(
+
+            UUID observerId,
+
+            long endNanos,
+
+            Duration available,
+
+            EntityBaseline baseline,
+
+            ChunkView.Snapshot terrain,
+
+            CameraFrame previousCamera,
+
+            List<RecordedEntry<RecordingEvent>> events,
+
+            int pendingChunks,
+
+            long missedChunks
+
+    ) {}
 
     public RecordingSession(
             UUID observerId,
@@ -122,7 +177,7 @@ public class RecordingSession {
 
         this.debug = debug;
 
-        this.buffer = new RollingBuffer<>(
+        buffer = new RollingBuffer<>(
                 retention,
                 limit,
                 clock,
@@ -130,7 +185,132 @@ public class RecordingSession {
         );
     }
 
-    public synchronized void record(RecordingEvent event) {
+    // Reserve a position in the timeline before compression.
+    // A null ticket means no worker should be started.
+    public synchronized ChunkTicket reserveChunk(
+            UUID world,
+            int x,
+            int z
+    ) {
+
+        if (!active
+                || worldChanged
+                || baseline == null
+                || !baseline.worldId().equals(world)) {
+
+            return null;
+        }
+
+        // Expire old reservations before checking the limit.
+        buffer.size();
+
+        if (pending.size() >= MAX_PENDING) {
+
+            missed++;
+
+            record(
+                    new TerrainBaseline.Unload(
+                            world,
+                            x,
+                            z
+                    )
+            );
+
+            return null;
+        }
+
+        var slot = new Slot(
+                world,
+                x,
+                z
+        );
+
+        record(slot);
+
+        pending.put(
+                slot.ticket,
+                slot
+        );
+
+        return slot.ticket;
+    }
+
+    // Complete a previously reserved chunk.
+    public synchronized boolean finishChunk(
+            ChunkTicket ticket,
+            RecordedChunk chunk
+    ) {
+
+        // Reject jobs that have expired.
+        buffer.size();
+
+        var slot = pending.get(ticket);
+
+        if (slot == null
+                || !active
+                || worldChanged) {
+
+            return false;
+        }
+
+        var expected = slot.fallback;
+
+        if (!expected.worldId().equals(chunk.worldId())
+                || expected.chunkX() != chunk.chunkX()
+                || expected.chunkZ() != chunk.chunkZ()) {
+
+            throw new IllegalArgumentException(
+                    "Chunk does not match ticket"
+            );
+        }
+
+        slot.completed = new TerrainBaseline.Load(chunk);
+
+        pending.remove(ticket);
+
+        return true;
+    }
+
+    // Cancel failed or interrupted compression.
+    public synchronized boolean cancelChunk(
+            ChunkTicket ticket
+    ) {
+
+        if (pending.remove(ticket) == null) {
+
+            return false;
+        }
+
+        missed++;
+
+        return true;
+    }
+
+    private static UUID terrainWorld(
+            RecordingEvent event
+    ) {
+
+        return switch (event) {
+
+            case TerrainBaseline.Load load ->
+                    load.chunk().worldId();
+
+            case TerrainBaseline.Unload unload ->
+                    unload.worldId();
+
+            case ChunkView.Change change ->
+                    change.worldId();
+
+            case BlockBatch batch ->
+                    batch.section().worldId();
+
+            default -> null;
+        };
+    }
+
+    public synchronized void record(
+            RecordingEvent event
+    ) {
 
         if (!active) {
 
@@ -150,15 +330,45 @@ public class RecordingSession {
                     entities
             );
 
+            terrain = new TerrainBaseline(
+                    baseline.worldId()
+            );
+
             pendingPlayers = null;
 
             readyNanos = clock.getAsLong();
 
         } else if (event instanceof CameraFrame camera
                 && baseline != null
-                && !baseline.worldId().equals(camera.worldId())) {
+                && !baseline.worldId().equals(
+                        camera.worldId()
+                )) {
 
             worldChanged = true;
+
+            pending.clear();
+        }
+
+        UUID world = terrainWorld(event);
+
+        if (world != null) {
+
+            if (worldChanged) {
+
+                return;
+            }
+
+            if (baseline == null) {
+
+                throw new IllegalStateException(
+                        "Initialize entity snapshots before terrain"
+                );
+            }
+
+            if (!baseline.worldId().equals(world)) {
+
+                return;
+            }
         }
 
         if (!debug) {
@@ -183,7 +393,15 @@ public class RecordingSession {
         );
     }
 
+    // Advance the rolling reconstruction baseline.
     private void advance(RecordingEvent event) {
+
+        if (event instanceof Slot slot) {
+
+            cancelChunk(slot.ticket);
+
+            event = slot.value();
+        }
 
         if (event instanceof CameraFrame camera) {
 
@@ -191,13 +409,56 @@ public class RecordingSession {
 
         } else if (baseline != null && !worldChanged) {
 
-            baseline.apply(event);
+            if (terrainWorld(event) != null) {
+
+                terrain.apply(event);
+
+            } else {
+
+                baseline.apply(event);
+            }
         }
+    }
+
+    // Resolve mutable reservations into immutable events.
+    // Previously saved windows must remain unchanged.
+    private List<RecordedEntry<RecordingEvent>> freeze(
+            List<RecordedEntry<RecordingEvent>> entries
+    ) {
+
+        ArrayList<RecordedEntry<RecordingEvent>> copy = null;
+
+        for (int i = 0; i < entries.size(); i++) {
+
+            var entry = entries.get(i);
+
+            if (entry.data() instanceof Slot slot) {
+
+                if (copy == null) {
+
+                    copy = new ArrayList<>(entries);
+                }
+
+                copy.set(
+                        i,
+                        new RecordedEntry<>(
+                                entry.timestampNanos(),
+                                slot.value()
+                        )
+                );
+            }
+        }
+
+        return copy == null
+                ? entries
+                : List.copyOf(copy);
     }
 
     public synchronized Window window() {
 
-        if (!active || baseline == null || worldChanged) {
+        if (!active
+                || baseline == null
+                || worldChanged) {
 
             throw new IllegalStateException(
                     "No active single-world baseline."
@@ -211,20 +472,31 @@ public class RecordingSession {
                 snap.endNanos(),
                 snap.available(),
                 baseline.copy(),
+                terrain.snapshot(),
                 previousCamera,
-                snap.events()
+                freeze(snap.events()),
+                pending.size(),
+                missed
         );
     }
 
     public String report(String name) {
 
         long elapsed;
+
         long total;
+
         long cost;
+
         long drops;
+
         long delta;
 
+        long gaps;
+
         int size;
+
+        int queued;
 
         Duration available;
 
@@ -254,6 +526,10 @@ public class RecordingSession {
             delta = drops - previousDrops;
 
             previousDrops = drops;
+
+            queued = pending.size();
+
+            gaps = missed;
 
             snapshot = Map.copyOf(counts);
 
@@ -286,6 +562,8 @@ public class RecordingSession {
                         + " | available=%.2f/%.2fs"
                         + " | drops=+%d (%d total)"
                         + " | add=%.2f us/event"
+                        + " | pendingChunks=%d"
+                        + " | missedChunks=%d"
                         + " | top=%s",
 
                 name,
@@ -308,6 +586,10 @@ public class RecordingSession {
                         ? 0.0
                         : cost / 1000.0 / total,
 
+                queued,
+
+                gaps,
+
                 top
         );
     }
@@ -323,7 +605,9 @@ public class RecordingSession {
             );
         }
 
-        return buffer.getLast(duration);
+        return freeze(
+                buffer.getLast(duration)
+        );
     }
 
     public synchronized Duration getAvailableDuration() {
@@ -344,7 +628,11 @@ public class RecordingSession {
 
         buffer.clear();
 
+        pending.clear();
+
         baseline = null;
+
+        terrain = null;
 
         pendingPlayers = null;
 

@@ -48,6 +48,11 @@ commands:
     aliases: [sm]
     permission: staff.mode
 
+  clip:
+    description: Save the last part of your staff recording
+    usage: /clip <duration>
+    permission: staff.clip
+
   report:
     description: Report a player
     usage: /report <player> [reason]
@@ -94,6 +99,9 @@ permissions:
     default: op
 
   staff.mode:
+    default: op
+
+  staff.clip:
     default: op
 
   staff.freeze:

@@ -5,10 +5,11 @@ import java.time.Duration;
 import org.bstats.bukkit.Metrics;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
 import com.tank.staffcore.commands.ClearchatCommand;
+import com.tank.staffcore.commands.ClipCommand;
 import com.tank.staffcore.commands.FreezeCommand;
 import com.tank.staffcore.commands.MutechatCommand;
 import com.tank.staffcore.commands.ReportCommand;
@@ -45,6 +46,8 @@ import com.tank.staffcore.menus.AnvilPrompt;
 import com.tank.staffcore.menus.OnlineStaffMenu;
 import com.tank.staffcore.menus.ReportFlow;
 import com.tank.staffcore.menus.ReportsMenu;
+import com.tank.staffcore.recording.ClipManager;
+import com.tank.staffcore.recording.ClipSettings;
 import com.tank.staffcore.recording.MovementCapture;
 import com.tank.staffcore.tasks.FreezeReminderTask;
 import com.tank.staffcore.tasks.VanishReminderTask;
@@ -55,11 +58,16 @@ public class StaffCore extends JavaPlugin {
 
     private StaffModeManager staffModeManager;
     private DiscordLogger discordLogger;
+
     private RecordingManager recordingManager;
     private Runnable unregisterCapture;
 
+    private ClipManager clipManager;
+    private BukkitTask clipCleanup;
+
     @Override
     public void onEnable() {
+
         saveDefaultConfig();
 
         new Metrics(this, 35800);
@@ -68,11 +76,14 @@ public class StaffCore extends JavaPlugin {
 
         discordLogger = new DiscordLogger(this);
 
+        // Load recording settings.
         int bufferDuration = getConfig().getInt(
-                "recording.buffer-duration", 120
+                "recording.buffer-duration",
+                120
         );
 
         if (bufferDuration <= 0) {
+
             getLogger().warning(
                     "Invalid recording buffer duration. Defaulting to 120 seconds."
             );
@@ -80,78 +91,105 @@ public class StaffCore extends JavaPlugin {
             bufferDuration = 120;
         }
 
+        // Initialise recording.
         recordingManager = new RecordingManager(
                 Duration.ofSeconds(bufferDuration)
         );
 
-        boolean recordingEnabled = enableMovementCapture(bufferDuration);
+        boolean recordingEnabled = enableMovementCapture(
+                bufferDuration
+        );
 
-        VanishManager vanishManager = new VanishManager();
-        StaffChatManager staffChatManager = new StaffChatManager();
-        SlowchatManager slowchatManager = new SlowchatManager();
-        MutechatManager mutechatManager = new MutechatManager();
+        // Start temporary clip storage.
+        if (recordingEnabled) {
+            startClipStorage();
+        }
 
-        StaffModeItems staffModeItems = new StaffModeItems(this);
+        // Managers.
+        var vanishManager = new VanishManager();
+        var staffChatManager = new StaffChatManager();
+        var slowchatManager = new SlowchatManager();
+        var mutechatManager = new MutechatManager();
 
-        staffModeManager = new StaffModeManager(this, staffModeItems);
+        var staffModeItems = new StaffModeItems(this);
 
-        InvseeManager invseeManager = new InvseeManager(staffModeItems);
-        ReasonManager reasonManager = new ReasonManager(this);
-        ReportManager reportManager = new ReportManager(this);
+        staffModeManager = new StaffModeManager(
+                this,
+                staffModeItems
+        );
 
-        OnlineStaffMenu onlineStaffMenu = new OnlineStaffMenu(
+        var invseeManager = new InvseeManager(staffModeItems);
+
+        var reasonManager = new ReasonManager(this);
+        var reportManager = new ReportManager(this);
+
+        var onlineStaffMenu = new OnlineStaffMenu(
                 staffModeManager,
                 vanishManager
         );
 
-        StaffChatCommand staffChatCommand =
-                new StaffChatCommand(staffChatManager);
+        var staffChatCommand = new StaffChatCommand(
+                staffChatManager
+        );
 
-        ReportFlow reportFlow = new ReportFlow(
+        var reportFlow = new ReportFlow(
                 this,
                 reportManager,
                 reasonManager,
                 discordLogger
         );
 
-        ReportCommand reportCommand = new ReportCommand(
+        var reportCommand = new ReportCommand(
                 reportManager,
                 reasonManager,
                 reportFlow
         );
 
-        AnvilPrompt anvilPrompt = new AnvilPrompt(this);
+        var anvilPrompt = new AnvilPrompt(this);
 
-        ReportsMenu reportsMenu = new ReportsMenu(
+        var reportsMenu = new ReportsMenu(
                 reportManager,
                 reasonManager,
                 anvilPrompt,
                 discordLogger
         );
 
-        FreezeManager freezeManager = new FreezeManager();
+        var freezeManager = new FreezeManager();
 
-        StaffCoreCommand staffCoreCommand = new StaffCoreCommand(
+        var staffCoreCommand = new StaffCoreCommand(
                 this,
                 discordLogger
         );
 
+        // Register commands.
         getCommand("vanish").setExecutor(
-                new VanishCommand(this, vanishManager, discordLogger)
+                new VanishCommand(
+                        this,
+                        vanishManager,
+                        discordLogger
+                )
         );
 
         getCommand("vanishinfo").setExecutor(
                 new VanishInfoCommand(vanishManager)
         );
 
-        getCommand("staffchat").setExecutor(staffChatCommand);
+        getCommand("staffchat").setExecutor(
+                staffChatCommand
+        );
 
         getCommand("slowchat").setExecutor(
-                new SlowchatCommand(slowchatManager, discordLogger)
+                new SlowchatCommand(
+                        slowchatManager,
+                        discordLogger
+                )
         );
 
         getCommand("mutechat").setExecutor(
-                new MutechatCommand(mutechatManager, discordLogger)
+                new MutechatCommand(
+                        mutechatManager,
+                        discordLogger
+                )
         );
 
         getCommand("clearchat").setExecutor(
@@ -170,7 +208,18 @@ public class StaffCore extends JavaPlugin {
                 )
         );
 
+        // Register the clip command.
+        var clipCommand = new ClipCommand(
+                this,
+                clipManager
+        );
+
+        getCommand("clip").setExecutor(clipCommand);
+
+        getCommand("clip").setTabCompleter(clipCommand);
+
         getCommand("report").setExecutor(reportCommand);
+
         getCommand("report").setTabCompleter(reportCommand);
 
         getCommand("reports").setExecutor(
@@ -178,78 +227,100 @@ public class StaffCore extends JavaPlugin {
         );
 
         getCommand("freeze").setExecutor(
-                new FreezeCommand(freezeManager, discordLogger)
+                new FreezeCommand(
+                        freezeManager,
+                        discordLogger
+                )
         );
 
-        getCommand("staffcore").setExecutor(staffCoreCommand);
-        getCommand("staffcore").setTabCompleter(staffCoreCommand);
-
-        PluginManager pluginManager = getServer().getPluginManager();
-
-        pluginManager.registerEvents(
-                new VanishProtectionListener(vanishManager), this
+        getCommand("staffcore").setExecutor(
+                staffCoreCommand
         );
 
-        pluginManager.registerEvents(
-                new VanishJoinQuitListener(this, vanishManager), this
+        getCommand("staffcore").setTabCompleter(
+                staffCoreCommand
         );
 
-        pluginManager.registerEvents(
+        // Register listeners.
+        var pm = getServer().getPluginManager();
+
+        pm.registerEvents(
+                new VanishProtectionListener(vanishManager),
+                this
+        );
+
+        pm.registerEvents(
+                new VanishJoinQuitListener(this, vanishManager),
+                this
+        );
+
+        pm.registerEvents(
                 new StaffChatListener(
                         this,
                         staffChatManager,
                         staffChatCommand
-                ), this
+                ),
+                this
         );
 
-        pluginManager.registerEvents(
-                new MutechatListener(mutechatManager), this
+        pm.registerEvents(
+                new MutechatListener(mutechatManager),
+                this
         );
 
-        pluginManager.registerEvents(
-                new SlowchatListener(slowchatManager), this
+        pm.registerEvents(
+                new SlowchatListener(slowchatManager),
+                this
         );
 
-        pluginManager.registerEvents(
+        pm.registerEvents(
                 new StaffModeProtectionListener(
                         staffModeManager,
                         vanishManager
-                ), this
+                ),
+                this
         );
 
-        pluginManager.registerEvents(
+        pm.registerEvents(
                 new StaffModeInventoryListener(
                         staffModeManager,
                         staffModeItems
-                ), this
+                ),
+                this
         );
 
-        pluginManager.registerEvents(
+        pm.registerEvents(
                 new StaffModeJoinQuitListener(
                         this,
                         staffModeManager,
                         recordingManager
-                ), this
+                ),
+                this
         );
 
-        pluginManager.registerEvents(
+        pm.registerEvents(
                 new StaffModeItemListener(
                         staffModeManager,
                         staffModeItems,
                         vanishManager,
                         onlineStaffMenu,
                         invseeManager
-                ), this
+                ),
+                this
         );
 
-        pluginManager.registerEvents(invseeManager, this);
-        pluginManager.registerEvents(new MenuListener(this), this);
-        pluginManager.registerEvents(anvilPrompt, this);
+        pm.registerEvents(invseeManager, this);
 
-        pluginManager.registerEvents(
-                new FreezeListener(freezeManager), this
+        pm.registerEvents(new MenuListener(this), this);
+
+        pm.registerEvents(anvilPrompt, this);
+
+        pm.registerEvents(
+                new FreezeListener(freezeManager),
+                this
         );
 
+        // Start reminder tasks.
         new VanishReminderTask(vanishManager)
                 .runTaskTimer(this, 0L, 20L);
 
@@ -259,13 +330,64 @@ public class StaffCore extends JavaPlugin {
         getLogger().info("StaffCore has successfully loaded!");
     }
 
+    // Initialise clip storage and automatic expiration.
+    private void startClipStorage() {
+
+        var settings = ClipSettings.read(
+                getConfig()::get,
+                getLogger()::warning
+        );
+
+        clipManager = settings.createManager();
+
+        long period = settings.cleanupTicks();
+
+        clipCleanup = getServer().getScheduler().runTaskTimer(
+                this,
+                () -> {
+
+                    int removed = clipManager.purgeExpired();
+
+                    if (removed > 0
+                            && getConfig().getBoolean(
+                                    "recording.debug",
+                                    false
+                            )) {
+
+                        getLogger().info(
+                                "[Clips] Expired "
+                                        + removed
+                                        + " clips"
+                        );
+                    }
+                },
+                period,
+                period
+        );
+
+        getLogger().info(
+                "[Clips] Ready | lifetime="
+                        + settings.lifetimeSeconds()
+                        + "s | perOwner=" + settings.perOwner()
+                        + " | total=" + settings.total()
+                        + " | budgetMiB=" + settings.memoryMiB()
+                        + " | cleanupTicks=" + period
+        );
+    }
+
+    // Enable PacketEvents recording.
     private boolean enableMovementCapture(int bufferDuration) {
+
         if (!getConfig().getBoolean("recording.enabled", true)) {
+
             getLogger().info("[Recording] Disabled in config.");
+
             return false;
         }
 
-        if (!getServer().getPluginManager().isPluginEnabled("packetevents")) {
+        if (!getServer().getPluginManager()
+                .isPluginEnabled("packetevents")) {
+
             getLogger().warning(
                     "[Recording] PacketEvents is missing or disabled. "
                             + "Staff mode will work without capture."
@@ -274,14 +396,18 @@ public class StaffCore extends JavaPlugin {
             return false;
         }
 
-        unregisterCapture = MovementCapture.register(recordingManager);
+        unregisterCapture = MovementCapture.register(
+                recordingManager
+        );
 
         getLogger().info(
                 "[Recording] Movement capture enabled. Buffer duration: "
-                        + bufferDuration + "s"
+                        + bufferDuration
+                        + "s"
         );
 
         if (getConfig().getBoolean("recording.debug", false)) {
+
             getServer().getScheduler().runTaskTimer(
                     this,
                     this::logBuffers,
@@ -293,29 +419,57 @@ public class StaffCore extends JavaPlugin {
         return true;
     }
 
+    // Print recording buffer diagnostics.
     private void logBuffers() {
+
         for (Player player : Bukkit.getOnlinePlayers()) {
-            recordingManager.getSession(player.getUniqueId())
-                    .ifPresent(session ->
-                            getLogger().info(
-                                    "[Recording] " + player.getName()
-                                            + " | buffered: "
-                                            + session.getEntryCount()
-                                            + " | capacity drops: "
-                                            + session.getCapacityDrops()
-                            )
-                    );
+
+            recordingManager.getSession(
+                    player.getUniqueId()
+            ).ifPresent(session ->
+
+                    getLogger().info(
+                            "[Recording] "
+                                    + player.getName()
+                                    + " | buffered: "
+                                    + session.getEntryCount()
+                                    + " | capacity drops: "
+                                    + session.getCapacityDrops()
+                    )
+            );
         }
     }
 
     @Override
     public void onDisable() {
+
+        // Stop automatic clip cleanup.
+        if (clipCleanup != null) {
+
+            clipCleanup.cancel();
+
+            clipCleanup = null;
+        }
+
+        // Release saved clips.
+        if (clipManager != null) {
+
+            clipManager.clear();
+
+            clipManager = null;
+        }
+
+        // Unregister packet capture.
         if (unregisterCapture != null) {
+
             unregisterCapture.run();
+
             unregisterCapture = null;
         }
 
+        // Stop recording sessions.
         if (recordingManager != null) {
+
             recordingManager.stopAll();
 
             getLogger().info(
@@ -323,9 +477,13 @@ public class StaffCore extends JavaPlugin {
             );
         }
 
+        // Restore staff inventories.
         if (staffModeManager != null) {
+
             for (Player player : Bukkit.getOnlinePlayers()) {
+
                 if (staffModeManager.isInStaffMode(player)) {
+
                     staffModeManager.restoreInventory(player);
                 }
             }

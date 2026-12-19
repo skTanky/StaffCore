@@ -1,5 +1,5 @@
 # After editing Discord settings, run /staffcore reload.
-# Recording settings currently require a server restart.
+# Recording and clip settings currently require a server restart.
 
 discord:
   # Paste a Discord webhook URL here to enable logging.
@@ -41,3 +41,22 @@ recording:
   # Print equipment and metadata changes for a specific player.
   # Leave empty to disable targeted debugging.
   debug-player: "Pringles_2004"
+
+  clips:
+    # How long captured clips remain available in memory.
+    # 900 seconds = 15 minutes.
+    lifetime-seconds: 900
+
+    # Maximum number of saved clips per staff member.
+    max-per-owner: 3
+
+    # Maximum number of saved clips across the server.
+    max-total: 12
+
+    # Estimated memory budget for saved clips in MiB.
+    # This excludes active recording buffers and rendering.
+    memory-mib: 256
+
+    # How often expired clips are removed.
+    # Converted to server ticks at 20 ticks per second.
+    cleanup-seconds: 30
